@@ -1,0 +1,153 @@
+#!/bin/bash
+
+
+## --- SETTINGS --- ##
+
+train_model=true
+train_sae=true
+test_closure=true
+run_sae_analysis=true
+
+##------------------##
+
+
+
+
+
+## --- PREPARE DIRECTORIES --- ##
+
+# Create expected directories
+mkdir -p ./models/SAE/
+mkdir -p ./closure/
+mkdir -p ./analysis/
+mkdir -p ./val_test_split/
+
+
+
+
+
+## --- MODEL TRAINING --- ##
+
+if [ "$train_model" = true ]; then
+	printf "\n"
+	echo "Training Model..."
+	printf "\n"
+
+	# Generate validation and test data .pt files
+	python3 generate_val_test_data.py
+
+	# Train Group NN
+	python3 train.py
+fi
+
+
+
+
+
+
+## --- COMPOSE CIRCUITS FOR 3 BOUNDARY LOCATIONS AND CHECK GROUP CLOSURE --- ##
+
+if [ "$test_closure" = true ]; then
+	printf "\n"
+	echo "Checking Closure..."
+	printf "\n"
+
+	# Get calibration stats for different hook boundaries
+	python3 calibration_encoder.py \
+		--model ./models/best_model.pt \
+		--out ./closure/pre_post_encoder_calibration_stats.pt \
+		--batches 500 --batch_size 1024 --device cuda
+
+	python3 calibration_ln1_attn.py \
+		--model ./models/best_model.pt \
+		--out ./closure/pre_post_ln1_attn_calibration_stats.pt \
+		--batches 500 --batch_size 1024 --device cuda
+
+	python3 calibration_attn_only.py \
+		--model ./models/best_model.pt \
+		--out ./closure/pre_post_attn_only_calibration_stats.pt \
+		--batches 500 --batch_size 1024 --device cuda
+
+	# Compose circuits for chosen boundaries
+	python3 compose_circuits_hook_enc_v2.py \
+		--model ./models/best_model.pt \
+		--calib ./closure/pre_post_encoder_calibration_stats.pt \
+		--per_vertex 1 --batches 300 --batch_size 1024 --out_npy ./closure/pre_post_encoder_CLR.npy
+
+	python3 compose_circuits_hook_ln1_attn_v2.py \
+		--model ./models/best_model.pt \
+		--calib ./closure/pre_post_ln1_attn_calibration_stats.pt \
+		--per_vertex 1 --batches 300 --batch_size 1024 --out_npy ./closure/pre_post_ln1_attn_CLR.npy
+
+	python3 compose_circuits_hook_attn_only_v2.py \
+		--model ./models/best_model.pt \
+		--calib ./closure/pre_post_attn_only_calibration_stats.pt \
+		--per_vertex 1 --batches 300 --batch_size 1024 --out_npy ./closure/pre_post_attn_only_CLR.npy
+
+	# Create closure plots
+	python3 plot_clr_heatmaps.py \
+		--data ./closure/pre_post_encoder_CLR.npy "Encoder boundary" \
+		--data ./closure/pre_post_ln1_attn_CLR.npy "LN1 + Attention boundary" \
+		--data ./closure/pre_post_attn_only_CLR.npy "Attention-only boundary" \
+		--out_dir ./closure
+fi
+
+
+
+
+
+
+## --- SAE TRAINING --- ##
+
+if [ "$train_sae" = true ]; then
+	printf "\n"
+	echo "Training SAE..."
+	printf "\n"
+
+	# Collect activation vectors for input to SAE
+	# Create post-encoder SAE cache for plotting
+	model_path="./models/best_model.pt"
+	out_path="./models/SAE/post_encoder_cache_for_sae.pt"
+
+	python3 cache_post_encoder.py \
+		--model "${model_path}" \
+		--out "${out_path}"
+
+
+	# Train LinearSAE
+	python3 LinearSAE.py
+fi
+
+
+
+
+
+
+## --- SAE ANALYSIS --- ##
+
+if [ "$run_sae_analysis" = true ]; then
+	printf "\n"
+	echo "Analyzing..."
+	printf "\n"
+
+	# Create analysis plots and heatmaps
+	# features, PCA, etc.
+	cache_path="./models/SAE/post_encoder_cache_for_sae.pt"
+	analysis_out_path="./analysis/"
+
+	python3 analysis.py \
+		--cache "${cache_path}" \
+		--out "${analysis_out_path}"	
+fi
+
+
+
+
+
+
+
+
+
+
+
+
